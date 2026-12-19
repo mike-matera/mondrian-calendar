@@ -27,4 +27,7 @@ status:
 log:
 	journalctl --user -f --unit reterminal-daemon.service
 
-.PHONY: all install start 
+clean:
+	-rm -rf dist 
+
+.PHONY: all install start clean
