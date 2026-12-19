@@ -3,11 +3,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as dt
-import importlib.resources as resources
 import logging
 import shutil
 import subprocess
 import tempfile
+from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
@@ -61,6 +61,18 @@ BATTERY_PERCENT_TABLE = [
 CACHE_DIR = Path("~/.cache/reterminal-daemon").expanduser()
 DEFAULT_CREDENTIALS_PATH = str(CACHE_DIR / "credentials.json")
 DEFAULT_TOKEN_PATH = str(CACHE_DIR / "token.json")
+
+
+def _log_browser_command_failure(
+    cmd: list[str],
+    stdout: str | None,
+    stderr: str | None,
+    reason: str,
+) -> None:
+    logger.error("%s", reason)
+    logger.error("Browser command: %s", " ".join(cmd))
+    logger.error("Browser STDOUT: %s", stdout.strip() if stdout else "<empty>")
+    logger.error("Browser STDERR: %s", stderr.strip() if stderr else "<empty>")
 
 
 def import_json_file(import_path: str, destination: str, label: str) -> Path:
@@ -146,7 +158,7 @@ def list_upcoming_events(
     creds: Credentials, max_results: int, selected_calendar_ids: list[str] | None = None
 ) -> list[dict[str, Any]]:
     service = cast(Any, build("calendar", "v3", credentials=creds))
-    now = dt.datetime.now(tz=dt.timezone.utc).isoformat()
+    now = dt.datetime.now(tz=dt.UTC).isoformat()
 
     calendar_ids = list_connected_calendar_ids(creds)
     if selected_calendar_ids:
@@ -200,19 +212,19 @@ def list_upcoming_events(
         start_info = event.get("start", {})
         start_raw = start_info.get("dateTime") or start_info.get("date")
         if not start_raw:
-            return dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+            return dt.datetime.max.replace(tzinfo=dt.UTC)
 
         if "T" in start_raw:
             try:
                 return dt.datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
             except ValueError:
-                return dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+                return dt.datetime.max.replace(tzinfo=dt.UTC)
 
         try:
             start_date = dt.date.fromisoformat(start_raw)
-            return dt.datetime.combine(start_date, dt.time.min, tzinfo=dt.timezone.utc)
+            return dt.datetime.combine(start_date, dt.time.min, tzinfo=dt.UTC)
         except ValueError:
-            return dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+            return dt.datetime.max.replace(tzinfo=dt.UTC)
 
     unique_events.sort(key=event_sort_key)
     return unique_events[:max_results]
@@ -473,22 +485,29 @@ def render_events_to_image(
         tmp_file.write(html)
         tmp_html_path = Path(tmp_file.name)
 
-    try:
-        cmd = [
-            browser_path,
-            "--headless",
-            "--disable-gpu",
-            "--hide-scrollbars",
-            f"--window-size={IMAGE_WIDTH},{IMAGE_HEIGHT}",
-            f"--screenshot={output_file}",
-            tmp_html_path.resolve().as_uri(),
-        ]
+    cmd = [
+        browser_path,
+        "--headless",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        f"--window-size={IMAGE_WIDTH},{IMAGE_HEIGHT}",
+        f"--screenshot={output_file}",
+        tmp_html_path.resolve().as_uri(),
+    ]
 
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        if not Path(output_file).is_file():
+            reason = "Browser screenshot failed: browser exited successfully but did not create an image."
+            _log_browser_command_failure(cmd, result.stdout, result.stderr, reason)
+            raise RuntimeError(reason)
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            f"Browser screenshot failed: {exc.stderr.strip() or exc.stdout.strip() or exc}"
-        ) from exc
+        reason = (
+            "Browser screenshot failed: "
+            f"{exc.stderr.strip() or exc.stdout.strip() or exc}"
+        )
+        _log_browser_command_failure(cmd, exc.stdout, exc.stderr, reason)
+        raise RuntimeError(reason) from exc
     finally:
         try:
             tmp_html_path.unlink(missing_ok=True)
@@ -795,12 +814,6 @@ async def run_daemon(args: argparse.Namespace, creds: Credentials) -> None:
             logger.info(f"Updated '{image_file}' for {args.eink_mac}.")
 
             await asyncio.sleep(args.daemon_scan_interval)
-
-            ## BUG WORKAROUND
-            ## https://github.com/OpenDisplay/py-opendisplay/issues/141
-            # reconnections fail after a deep_sleep()
-            # Exit the daemon and let systemd restart it.
-            return
 
 
 def main() -> int:
