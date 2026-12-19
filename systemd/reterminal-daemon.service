@@ -20,7 +20,7 @@ RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ProtectHome=read-only
+# ProtectHome=read-only
 ReadWritePaths=%h/.cache /tmp
 
 [Install]
