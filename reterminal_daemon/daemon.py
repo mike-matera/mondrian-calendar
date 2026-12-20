@@ -27,6 +27,10 @@ from opendisplay import (  # pyright: ignore[reportMissingImports]
     MANUFACTURER_ID,
     parse_advertisement,
 )
+from opendisplay.sec2.keystore import (  # pyright: ignore[reportMissingImports]
+    JsonFileKeyStore,
+    DEFAULT_PATH as OPENDISPLAY_KEY_STORE_DEFAULT_PATH,
+)
 from PIL import Image  # pyright: ignore[reportMissingImports]
 
 logger = logging.getLogger(__name__)
@@ -134,7 +138,10 @@ def get_credentials(credentials_path: str, token_path: str) -> Credentials:
 
 
 def list_connected_calendar_ids(creds: Credentials) -> list[str]:
-    service = cast(Any, build("calendar", "v3", credentials=creds))
+    service = cast(
+        Any,
+        build("calendar", "v3", credentials=creds, cache_discovery=False),
+    )
 
     calendar_ids: list[str] = []
     page_token: str | None = None
@@ -157,7 +164,10 @@ def list_connected_calendar_ids(creds: Credentials) -> list[str]:
 def list_upcoming_events(
     creds: Credentials, max_results: int, selected_calendar_ids: list[str] | None = None
 ) -> list[dict[str, Any]]:
-    service = cast(Any, build("calendar", "v3", credentials=creds))
+    service = cast(
+        Any,
+        build("calendar", "v3", credentials=creds, cache_discovery=False),
+    )
     now = dt.datetime.now(tz=dt.UTC).isoformat()
 
     calendar_ids = list_connected_calendar_ids(creds)
@@ -275,11 +285,6 @@ def parse_args() -> argparse.Namespace:
         "--eink-mac",
         default=None,
         help="Target e-ink device MAC address.",
-    )
-    parser.add_argument(
-        "--eink-key",
-        default=None,
-        help="Encryption key as hex string for e-ink authentication.",
     )
     parser.add_argument(
         "--skip-device-upload",
@@ -515,67 +520,48 @@ def render_events_to_image(
             pass
 
 
-def parse_encryption_key(key_text: str | None) -> bytes | None:
-    if key_text is None:
-        return None
-
-    cleaned = key_text.strip().lower().replace("0x", "")
-    for sep in (":", "-", " "):
-        cleaned = cleaned.replace(sep, "")
-
-    if len(cleaned) % 2 != 0:
-        raise ValueError(
-            "Encryption key must contain an even number of hex characters."
-        )
-
-    try:
-        return bytes.fromhex(cleaned)
-    except ValueError as exc:
-        raise ValueError("Encryption key must be a valid hex string.") from exc
-
-
 async def upload_image_to_eink(
-    image_path: str, mac_address: str, encryption_key: bytes | None
+    image_path: str,
+    mac_address: str,
 ) -> None:
-    from opendisplay.device import (
-        OpenDisplayDevice,  # pyright: ignore[reportMissingImports]
+    from opendisplay import (
+        connect,  # pyright: ignore[reportMissingImports]
     )
 
     image = Image.open(image_path).convert("RGB")
+    key_store = JsonFileKeyStore(OPENDISPLAY_KEY_STORE_DEFAULT_PATH.expanduser())
 
-    async with OpenDisplayDevice(
-        mac_address=mac_address,
-        encryption_key=encryption_key,
-        use_services_cache=False,
+    async with connect(
+        address=mac_address,
+        key_store=key_store,
     ) as device:
-        await device.upload_image(image)
+        await device.legacy.upload_image(image)
         await asyncio.sleep(30)
-        await device.deep_sleep()
+        await device.legacy.deep_sleep()
         await asyncio.sleep(5)
 
 
 async def deep_sleep_eink_device(
     mac_address: str,
-    encryption_key: bytes | None,
     max_attempts: int = DAEMON_REFRESH_MAX_ATTEMPTS,
 ) -> None:
-    from opendisplay.device import (
-        OpenDisplayDevice,  # pyright: ignore[reportMissingImports]
+    from opendisplay import (
+        connect,  # pyright: ignore[reportMissingImports]
     )
 
     last_error: Exception | None = None
+    key_store = JsonFileKeyStore(OPENDISPLAY_KEY_STORE_DEFAULT_PATH.expanduser())
 
     # Give BLE stack/device a moment after scan before initiating auth.
     await asyncio.sleep(DEEP_SLEEP_SETTLE_SECONDS)
 
     for attempt in range(1, max_attempts + 1):
         try:
-            async with OpenDisplayDevice(
-                mac_address=mac_address,
-                encryption_key=encryption_key,
-                use_services_cache=False,
+            async with connect(
+                address=mac_address,
+                key_store=key_store,
             ) as device:
-                await device.deep_sleep()
+                await device.legacy.deep_sleep()
             return
         except Exception as exc:
             last_error = exc
@@ -622,8 +608,7 @@ async def refresh_display_once(
             raise ValueError(
                 "--eink-mac is required unless --skip-device-upload is set."
             )
-        key_bytes = parse_encryption_key(args.eink_key)
-        await upload_image_to_eink(output, args.eink_mac, key_bytes)
+        await upload_image_to_eink(output, args.eink_mac)
 
 
 async def refresh_display_with_retries(
@@ -790,28 +775,29 @@ async def run_daemon(args: argparse.Namespace, creds: Credentials) -> None:
             )
             if unchanged:
                 if not args.skip_device_upload:
-                    key_bytes = parse_encryption_key(args.eink_key)
-                    await deep_sleep_eink_device(args.eink_mac, key_bytes)
+                    await deep_sleep_eink_device(args.eink_mac)
                 logger.info(
                     "No calendar, date/day, or battery-warning change detected; "
                     f"sleeping {int(DAEMON_NO_CHANGE_SLEEP_SECONDS)}s before rescanning."
                 )
                 await asyncio.sleep(DAEMON_NO_CHANGE_SLEEP_SECONDS)
-                continue
 
-            logger.info(f"Detected {args.eink_mac}; refreshing calendar and display.")
-            await refresh_display_with_retries(
-                args,
-                creds,
-                voltage=battery_voltage,
-                low_battery=low_battery,
-                events=events,
-                output=str(image_file.absolute()),
-            )
-            last_calendar_signature = calendar_signature
-            last_low_battery = low_battery
-            last_day_and_date = day_and_date
-            logger.info(f"Updated '{image_file}' for {args.eink_mac}.")
+            else:
+                logger.info(
+                    f"Detected {args.eink_mac}; refreshing calendar and display."
+                )
+                await refresh_display_with_retries(
+                    args,
+                    creds,
+                    voltage=battery_voltage,
+                    low_battery=low_battery,
+                    events=events,
+                    output=str(image_file.absolute()),
+                )
+                last_calendar_signature = calendar_signature
+                last_low_battery = low_battery
+                last_day_and_date = day_and_date
+                logger.info(f"Updated '{image_file}' for {args.eink_mac}.")
 
             await asyncio.sleep(args.daemon_scan_interval)
 
@@ -854,8 +840,7 @@ def main() -> int:
                 raise ValueError(
                     "--eink-mac is required unless --skip-device-upload is set."
                 )
-            key_bytes = parse_encryption_key(args.eink_key)
-            asyncio.run(upload_image_to_eink(args.output, args.eink_mac, key_bytes))
+            asyncio.run(upload_image_to_eink(args.output, args.eink_mac))
     except ValueError as exc:
         logger.error(f"Error: {exc}")
         return 1

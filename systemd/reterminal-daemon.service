@@ -10,7 +10,6 @@ EnvironmentFile=%h/.config/reterminal-daemon/reterminal-daemon.env
 ExecStart=%h/bin/reterminal-daemon.pex \
   --daemon \
   --eink-mac ${EINK_MAC} \
-  --eink-key ${EINK_KEY} \
   $CALENDARS \
   $EXTRA_ARGS
 Restart=always

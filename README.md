@@ -20,13 +20,13 @@ it to a reTerminal e1002 running OpenDisplay over BLE.
 1. OAuth Desktop App client JSON from Google Cloud Console
 1. User-level systemd available (for daemon mode)
 
-## 0) Flash the OpenDisplay Firmware 
+## 0) Flash OpenDisplay Firmware 3.x
 
 1. Browse to the [OpenDisplay Toolbox](https://opendisplay.org/firmware/toolbox/index.html)
 1. Select reTerminal e1002
 1. Optionally turn on encryption 
 1. Turn on deep sleep and set it for 1 hour
-1. Install the firmware over the USB serial cable 
+1. Install firmware 3.x over the USB serial cable
 
 The daemon will wait until it hears from your device and update it. The display
 will also wake up when you press any button. You can make sleep for less time if
@@ -67,8 +67,7 @@ cp systemd/reterminal-daemon.env.example systemd/reterminal-daemon.env
 ```
 
 Edit the `reterminal-daemon.env` file and include the MAC address of your
-device, the encryption key if you have one and the IDs of the calendars you want
-to display.
+device and the IDs of the calendars you want to display.
 
 Install the built PEX and user systemd unit with Make:
 
@@ -83,6 +82,16 @@ Run once interactively to complete browser consent and generate token.json:
 ```bash
 ~/bin/reterminal-daemon.pex --eink-mac AA:BB:CC:DD:EE:FF
 ```
+
+If this is a brand new firmware v3 device, claim it first with the
+`opendisplay` CLI:
+
+```bash
+opendisplay claim --device AA:BB:CC:DD:EE:FF
+```
+
+The claim flow prompts for the on-screen code and stores keys in
+`~/.config/opendisplay/keys.json`, which this daemon uses automatically.
 
 After successful consent, token is stored at:
 
@@ -125,8 +134,7 @@ You can run either the installed PEX or the local dist PEX with the same flags.
   --max-results 10 \
   --template /path/to/custom-template.html \
   --output events.png \
-  --eink-mac AA:BB:CC:DD:EE:FF \
-  --eink-key 00112233445566778899AABBCCDDEEFF
+  --eink-mac AA:BB:CC:DD:EE:FF
 ```
 
 You can also generate an image without uploading it to the device:
